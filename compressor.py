@@ -10,10 +10,7 @@ from config import (
     CAEZ_ROOT_DIR, CAEZ_MODELS_DIR, CAEZ_RECON_DIR,
     FRAUNHOFER_ROOT_DIR, FRAUNHOFER_MODELS_DIR, FRAUNHOFER_RECON_DIR,
     GIROS_ROOT_DIR, GIROS_MODELS_DIR, GIROS_RECON_DIR,
-)
-from grid_tensor_giros_dataset import (
-    list_giros_files, load_giros,
-    GIROS_CHANNELS, GIROS_SUBCARRIERS, GIROS_SYMBOLS,
+    MMGESTURE_ROOT_DIR, MMGESTURE_MODELS_DIR, MMGESTURE_RECON_DIR,
 )
 from models.vqvae import VQVAE
 from grid_tensor_caez_dataset import (
@@ -24,27 +21,40 @@ from grid_tensor_fraunhofer_dataset import (
     list_fraunhofer_files, load_fraunhofer,
     FRAUNHOFER_CHANNELS, FRAUNHOFER_TAPS, FRAUNHOFER_PADDED_TAPS, FRAUNHOFER_ANCHORS,
 )
+from grid_tensor_giros_dataset import (
+    list_giros_files, load_giros,
+    GIROS_CHANNELS, GIROS_SUBCARRIERS, GIROS_SYMBOLS,
+)
+from grid_tensor_5gmmgesture_dataset import MMGestureTensorDataset
 
+# Configuración por dataset.
+#   models_dir -> el modelo de K embeddings está en models_dir/nembeddings{K}/model.pth
+#   recon_dir  -> las reconstrucciones van a recon_dir/torch.float8_e4m3fn_{K}/
+#   height     -> filas reales; padded_height -> filas tras el padding; width -> columnas
+#   down2d     -> True si el modelo reduce 2 x 2 (5GmmGesture)
 DATASETS = {
     "FAWN": dict(input_dir=FAWN_ROOT_DIR, models_dir=FAWN_MODELS_DIR, recon_dir=FAWN_RECON_DIR,
-                 in_dim=2, height=360, padded_height=360, width=6),
+                 in_dim=2, height=360, padded_height=360, width=6, down2d=False),
     "CAEZ": dict(input_dir=CAEZ_ROOT_DIR, models_dir=CAEZ_MODELS_DIR, recon_dir=CAEZ_RECON_DIR,
                  in_dim=CAEZ_CHANNELS, height=CAEZ_SUBCARRIERS,
-                 padded_height=CAEZ_PADDED_SUBCARRIERS, width=CAEZ_SYMBOLS),
+                 padded_height=CAEZ_PADDED_SUBCARRIERS, width=CAEZ_SYMBOLS, down2d=False),
     "FRAUNHOFER": dict(input_dir=FRAUNHOFER_ROOT_DIR, models_dir=FRAUNHOFER_MODELS_DIR,
                        recon_dir=FRAUNHOFER_RECON_DIR,
                        in_dim=FRAUNHOFER_CHANNELS, height=FRAUNHOFER_TAPS,
-                       padded_height=FRAUNHOFER_PADDED_TAPS, width=FRAUNHOFER_ANCHORS),
-
+                       padded_height=FRAUNHOFER_PADDED_TAPS, width=FRAUNHOFER_ANCHORS,
+                       down2d=False),
     "GIROS": dict(input_dir=GIROS_ROOT_DIR, models_dir=GIROS_MODELS_DIR, recon_dir=GIROS_RECON_DIR,
                   in_dim=GIROS_CHANNELS, height=GIROS_SUBCARRIERS,
-                  padded_height=GIROS_SUBCARRIERS, width=GIROS_SYMBOLS),
+                  padded_height=GIROS_SUBCARRIERS, width=GIROS_SYMBOLS, down2d=False),
+    "5GMMGESTURE": dict(input_dir=MMGESTURE_ROOT_DIR, models_dir=MMGESTURE_MODELS_DIR,
+                        recon_dir=MMGESTURE_RECON_DIR,
+                        in_dim=1, height=50, padded_height=50, width=56, down2d=True),
 }
 
 
 def parse_args():
   parser = argparse.ArgumentParser(
-      description="Compresión y descompresión VQ-VAE con soporte float8 (FAWN / CAEZ / FRAUNHOFER)"
+      description="Compresión y descompresión VQ-VAE con soporte float8"
   )
   parser.add_argument("--dataset", type=str, default="CAEZ", choices=DATASETS.keys())
   parser.add_argument(
@@ -57,6 +67,10 @@ def parse_args():
                       help="Tensores originales (por defecto: los de config.py)")
   parser.add_argument("--output_dir", type=str, default=None,
                       help="Destino (por defecto: <recon_dir>/torch.float8_e4m3fn_{K})")
+  parser.add_argument("--only_test", action="store_true",
+                      help="Procesar solo el test split (el NMSE de test sale igual)")
+  parser.add_argument("--extra_grids", type=str, nargs="*", default=[],
+                      help="Con --only_test: nombres (sin .pt) que se procesan aunque no sean de test")
   args = parser.parse_args()
 
   cfg = DATASETS[args.dataset]
@@ -125,13 +139,16 @@ def main():
   if not os.path.isfile(args.model_path):
     raise FileNotFoundError(f"No se encontró el modelo en: {args.model_path}")
 
-  checkpoint = torch.load(
-      args.model_path, map_location=device, weights_only=False
-  )
+  checkpoint = torch.load(args.model_path, map_location=device, weights_only=False)
   hp = checkpoint.get("hyperparameters", {})
 
   if "dataset" in hp and args.dataset not in hp["dataset"]:
     print(f"[AVISO] El modelo se entrenó con dataset={hp['dataset']} y estás usando {args.dataset}")
+
+  # Modelos antiguos no guardaban down2d -> eran 4 x 1
+  down2d = hp.get("down2d", False)
+  if down2d != cfg["down2d"]:
+    print(f"[AVISO] El checkpoint tiene down2d={down2d} y el dataset espera {cfg['down2d']}")
 
   model = VQVAE(
       hp.get("n_hiddens", 128),
@@ -142,13 +159,16 @@ def main():
       hp.get("beta", 0.25),
       in_dim=cfg["in_dim"],
       quantizer=hp.get("quantizer", "original"),
+      down2d=down2d,
   ).to(device)
 
   model.load_state_dict(checkpoint["model"])
   model.eval()
   print(f"[OK] Modelo cargado (n_embeddings={hp.get('n_embeddings', 512)}, "
-        f"cuantizador={hp.get('quantizer', 'original')}).")
+        f"cuantizador={hp.get('quantizer', 'original')}, "
+        f"reducción={'2 x 2' if down2d else '4 x 1'}).")
 
+  # Misma lista y mismo orden que en el entrenamiento -> mismo split
   if args.dataset == "CAEZ":
     files = list_caez_grid_files(args.input_dir, verbose=True)
     load = load_grid
@@ -158,23 +178,32 @@ def main():
   elif args.dataset == "GIROS":
     files = list_giros_files(args.input_dir, verbose=True)
     load = load_giros
+  elif args.dataset == "5GMMGESTURE":
+    files = list(MMGestureTensorDataset(args.input_dir).tensor_files)
+    load = load_grid
   else:
     files = sorted(glob.glob(os.path.join(args.input_dir, "*.pt")))
     load = load_grid
-  total_files = len(files)
-  if total_files == 0:
-    raise RuntimeError(
-        f"No se encontraron archivos .pt en el directorio: {args.input_dir}"
-    )
+  if len(files) == 0:
+    raise RuntimeError(f"No se encontraron archivos .pt en el directorio: {args.input_dir}")
 
+  # Mismo split que en utils.load_data_and_data_loaders (semilla 42)
   test_files = test_split_files(files)
 
-  print(f"--> Procesando {total_files} tensores ({len(test_files)} del test split)...")
+  if args.only_test:
+    extras = set(args.extra_grids)
+    to_process = [f for f in files
+                  if f in test_files or os.path.splitext(os.path.basename(f))[0] in extras]
+    print(f"--> Solo test split: {len(to_process)} de {len(files)} tensores "
+          f"({len(test_files)} de test + {len(to_process) - len(test_files)} extra)")
+  else:
+    to_process = files
+    print(f"--> Procesando {len(files)} tensores ({len(test_files)} del test split)...")
 
   nmse_all, nmse_test = [], []
 
   with torch.no_grad():
-    pbar = tqdm(files, desc="Comprimiendo", unit="grid", dynamic_ncols=True)
+    pbar = tqdm(to_process, desc="Comprimiendo", unit="grid", dynamic_ncols=True)
     for idx, f in enumerate(pbar):
       tensor = load(f, torch.float32)
       orig_ndim = tensor.ndim
@@ -182,20 +211,22 @@ def main():
       x_in, w_orig = prepare_input(tensor, cfg)
       _, x_hat, _ = model(x_in.to(device))
 
+      # Quitar el padding: filas reales y ancho original
       x_hat = x_hat[..., :cfg["height"], :]
       if w_orig < cfg["width"]:
         diff = cfg["width"] - w_orig
         left = diff // 2
         x_hat = x_hat[..., left:left + w_orig]
 
+      # Clamping para evitar overflow en el rango dinámico de float8_e4m3fn
       x_clamped = torch.clamp(x_hat.squeeze(0), min=-448.0, max=448.0)
       out_tensor = x_clamped.to(torch.float8_e4m3fn).cpu()
       if orig_ndim == 2:
         out_tensor = out_tensor.squeeze(0)
 
-      out_path = os.path.join(args.output_dir, os.path.basename(f))
-      torch.save(out_tensor, out_path)
+      torch.save(out_tensor, os.path.join(args.output_dir, os.path.basename(f)))
 
+      # NMSE sobre lo que realmente se guarda (incluye el error de float8)
       orig_crop = tensor.to(torch.float32)
       if orig_crop.ndim == 2:
         orig_crop = orig_crop.unsqueeze(0)
@@ -216,8 +247,10 @@ def main():
     return 10 * np.log10(np.mean(values)) if values else float("nan")
 
   print(f"\n[ÉXITO] Grids guardados en:\n{args.output_dir}")
-  print(f"\nNMSE medio (todos los grids): {to_db(nmse_all):.2f} dB")
+  if not args.only_test:
+    print(f"\nNMSE medio (todos los grids): {to_db(nmse_all):.2f} dB")
   print(f"NMSE medio (solo test split):  {to_db(nmse_test):.2f} dB  <- este es el de la curva")
+  print(f"Grids de test con NMSE: {len(nmse_test)}")
 
 
 if __name__ == "__main__":

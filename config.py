@@ -36,3 +36,7 @@ FRAUNHOFER_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/fraunhofer5G/vqvaed
 GIROS_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/GIROS/dataset_12-03/tensored_grid/torch.float32")
 GIROS_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/GIROS/dataset_12-03/vqvae-models-ema")
 GIROS_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/GIROS/dataset_12-03/vqvaed_ema")
+
+MMGESTURE_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/5GmmGesture/tensored/torch.float8_e4m3fn")
+MMGESTURE_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/5GmmGesture/vqvae-models-ema")
+MMGESTURE_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/5GmmGesture/vqvaed_ema")

@@ -6,28 +6,37 @@ import time
 import os
 import torch.nn.functional as F
 import sys
-from config import FAWN_ROOT_DIR, CAEZ_ROOT_DIR
+from config import (
+    FAWN_ROOT_DIR, CAEZ_ROOT_DIR, FRAUNHOFER_ROOT_DIR, GIROS_ROOT_DIR, MMGESTURE_ROOT_DIR,
+)
 from datasets.block import BlockDataset, LatentBlockDataset
 import numpy as np
 from tqdm import tqdm
+# Ruta relativa a este fichero (funciona igual en local y en la GPU)
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "isac-sensing-presence-ml"))
 try:
-    from grid_tensor_dataset import GridTensorDataset
+    from grid_tensor_dataset import GridTensorDataset  # dataset antiguo de GIROS (con etiquetas)
 except ImportError:
     GridTensorDataset = None
 from grid_tensor_fawn_dataset import FAWNGridSymbolTensorDataset
 from grid_tensor_caez_dataset import CAEZGridTensorDataset
 from grid_tensor_fraunhofer_dataset import FraunhoferTensorDataset, FRAUNHOFER_TAPS
-from config import FAWN_ROOT_DIR, CAEZ_ROOT_DIR, FRAUNHOFER_ROOT_DIR, GIROS_ROOT_DIR
 from grid_tensor_giros_dataset import GIROSTensorDataset
+from grid_tensor_5gmmgesture_dataset import MMGestureTensorDataset
+
 
 def get_in_channels(dataset_name):
     """Número de canales de entrada según el dataset."""
-    if "CAEZ" in dataset_name or "FRAUNHOFER" in dataset_name:
+    if "CAEZ" in dataset_name or "FRAUNHOFER" in dataset_name or "5GMMGESTURE" in dataset_name:
         return 1
     if "GIROS" in dataset_name or "FAWN" in dataset_name:
         return 2
     return 3
+
+
+def get_down2d(dataset_name):
+    """True si el encoder debe reducir 2 x 2 (los dos ejes) en lugar de 4 x 1."""
+    return "5GMMGESTURE" in dataset_name
 
 
 def load_cifar():
@@ -67,16 +76,17 @@ def load_block():
                        ]))
     return train, val
 
+
 def load_latent_block():
     data_folder_path = os.getcwd()
     data_file_path = data_folder_path + \
         '/data/latent_e_indices.npy'
 
     train = LatentBlockDataset(data_file_path, train=True,
-                         transform=None)
+                               transform=None)
 
     val = LatentBlockDataset(data_file_path, train=False,
-                       transform=None)
+                             transform=None)
     return train, val
 
 
@@ -85,7 +95,6 @@ def pad_collate_fn(batch):
     Collate de FAWN: asegura 6 símbolos OFDM por grid.
     Si un grid tiene menos de 6 símbolos, se rellena por los dos lados replicando
     los bordes; si tiene más, se recorta. Es por si algún dato viene mal.
-    Otra opción sería replicar los 2 últimos símbolos y ponerlos al final.
     """
     tensors, labels = zip(*batch)
     target_width = 6
@@ -93,7 +102,6 @@ def pad_collate_fn(batch):
     padded_tensors = []
     for t in tensors:
         t = t.float()
-
         if t.ndim == 3:
             w = t.shape[-1]
             if w < target_width:
@@ -103,23 +111,20 @@ def pad_collate_fn(batch):
                 t = F.pad(t, (pad_left, pad_right), mode="replicate")
             elif w > target_width:
                 t = t[:, :, :target_width]
-
         padded_tensors.append(t)
 
+    # labels como lista de strings (evita error de torch.tensor con texto)
     return torch.stack(padded_tensors, dim=0), list(labels)
 
 
 def caez_collate_fn(batch):
-    """CAEZ: el dataset ya entrega (1, 276, 10); solo se apila y se dejan los nombres como lista."""
+    """Apila los tensores (ya con su forma final) y deja los nombres como lista.
+    Se usa en CAEZ, Fraunhofer, GIROS y 5GmmGesture."""
     tensors, labels = zip(*batch)
     return torch.stack([t.float() for t in tensors], dim=0), list(labels)
 
 
-
-
-
 def data_loaders(train_data, val_data, batch_size):
-
     train_loader = DataLoader(train_data,
                               batch_size=batch_size,
                               shuffle=True,
@@ -129,6 +134,56 @@ def data_loaders(train_data, val_data, batch_size):
                             shuffle=True,
                             pin_memory=True)
     return train_loader, val_loader
+
+
+def split_80_10_10(dataset):
+    """División 80% train, 10% val, 10% test con semilla fija (la misma en todos los datasets)."""
+    return torch.utils.data.random_split(
+        dataset, [0.8, 0.1, 0.1], generator=torch.Generator().manual_seed(42)
+    )
+
+
+def make_loaders(training_data, validation_data, batch_size, collate_fn, workers=2):
+    pin_memory = torch.cuda.is_available()
+    training_loader = DataLoader(
+        training_data, batch_size=batch_size, num_workers=workers,
+        pin_memory=pin_memory, shuffle=True, collate_fn=collate_fn,
+    )
+    validation_loader = DataLoader(
+        validation_data, batch_size=batch_size, num_workers=workers,
+        pin_memory=pin_memory, shuffle=False, collate_fn=collate_fn,
+    )
+    return training_loader, validation_loader
+
+
+def sampled_variance(training_data, n_max=20000, real_height=None, workers=2):
+    """
+    Varianza del train estimada con una muestra fija de hasta n_max grids (semilla 0,
+    así sale el mismo valor en cada ejecución). Con real_height se ignoran las filas
+    de padding (solo cuentan las real_height primeras filas).
+    """
+    n_var = min(n_max, len(training_data))
+    var_idx = torch.randperm(
+        len(training_data), generator=torch.Generator().manual_seed(0)
+    )[:n_var].tolist()
+    var_loader = DataLoader(
+        torch.utils.data.Subset(training_data, var_idx),
+        batch_size=256, num_workers=workers,
+        shuffle=False, collate_fn=caez_collate_fn,
+    )
+    total_sum, total_sq, total_n = 0.0, 0.0, 0
+    with torch.no_grad():
+        for x, _ in tqdm(var_loader, desc="Calculando varianza", unit="lote", dynamic_ncols=True):
+            if real_height is not None:
+                x = x[:, :, :real_height, :]
+            x = x.double()
+            total_sum += x.sum().item()
+            total_sq += (x ** 2).sum().item()
+            total_n += x.numel()
+    mean = total_sum / total_n
+    var = float(total_sq / total_n - mean ** 2)
+    print(f"--> Varianza de train (estimada con {n_var} grids): {var:.6e}")
+    return var
 
 
 def load_data_and_data_loaders(dataset_name, batch_size):
@@ -151,185 +206,53 @@ def load_data_and_data_loaders(dataset_name, batch_size):
         x_train_var = np.var(training_data.data)
 
     elif "FAWN" in dataset_name:
-        root_dir = FAWN_ROOT_DIR
-        pin_memory = torch.cuda.is_available()
+        # (2, 360, 6), sin padding
+        fawn_dataset = FAWNGridSymbolTensorDataset(FAWN_ROOT_DIR)
+        training_data, validation_data, test_dataset = split_80_10_10(fawn_dataset)
+        training_loader, validation_loader = make_loaders(
+            training_data, validation_data, batch_size, pad_collate_fn)
 
-        fawn_dataset = FAWNGridSymbolTensorDataset(root_dir)
-
-        training_data, validation_data, test_dataset = (
-            torch.utils.data.random_split(
-                fawn_dataset,
-                [0.8, 0.1, 0.1],
-                generator=torch.Generator().manual_seed(42),
-            )
-        )
-
-        training_loader = DataLoader(
-            training_data,
-            batch_size=batch_size,
-            num_workers=2,
-            pin_memory=pin_memory,
-            shuffle=True,
-            collate_fn=pad_collate_fn,
-        )
-        validation_loader = DataLoader(
-            validation_data,
-            batch_size=batch_size,
-            num_workers=2,
-            pin_memory=pin_memory,
-            shuffle=False,
-            collate_fn=pad_collate_fn,
-        )
-
+        # Varianza recorriendo todo el train (como en los resultados ya obtenidos)
         variances = []
         with torch.no_grad():
             for x, _ in training_loader:
                 variances.append(torch.var(x.float(), unbiased=False).item())
         x_train_var = float(np.mean(variances))
 
+    elif "CAEZ" in dataset_name:
+        # (1, 273, 10) con padding de ceros a (1, 276, 10)
+        caez_dataset = CAEZGridTensorDataset(CAEZ_ROOT_DIR)
+        training_data, validation_data, test_dataset = split_80_10_10(caez_dataset)
+        training_loader, validation_loader = make_loaders(
+            training_data, validation_data, batch_size, caez_collate_fn)
+        # Solo las 273 filas reales
+        x_train_var = sampled_variance(training_data, real_height=273)
+
     elif "FRAUNHOFER" in dataset_name:
-        pin_memory = torch.cuda.is_available()
-        loader_workers = 2
-
-        
+        # (1, 49, 6) con padding de ceros a (1, 52, 6)
         fr_dataset = FraunhoferTensorDataset(FRAUNHOFER_ROOT_DIR)
-
-        
-        training_data, validation_data, test_dataset = (
-            torch.utils.data.random_split(
-                fr_dataset,
-                [0.8, 0.1, 0.1],
-                generator=torch.Generator().manual_seed(42),
-            )
-        )
-
-        
-        training_loader = DataLoader(
-            training_data, batch_size=batch_size, num_workers=loader_workers,
-            pin_memory=pin_memory, shuffle=True, collate_fn=caez_collate_fn,
-        )
-        validation_loader = DataLoader(
-            validation_data, batch_size=batch_size, num_workers=loader_workers,
-            pin_memory=pin_memory, shuffle=False, collate_fn=caez_collate_fn,
-        )
-
-       
-        var_loader = DataLoader(
-            training_data, batch_size=512, num_workers=loader_workers,
-            shuffle=False, collate_fn=caez_collate_fn,
-        )
-        total_sum, total_sq, total_n = 0.0, 0.0, 0
-        with torch.no_grad():
-            for x, _ in tqdm(var_loader, desc="Calculando varianza", unit="lote", dynamic_ncols=True):
-                x = x[:, :, :FRAUNHOFER_TAPS, :].double()
-                total_sum += x.sum().item()
-                total_sq += (x ** 2).sum().item()
-                total_n += x.numel()
-        mean = total_sum / total_n
-        x_train_var = float(total_sq / total_n - mean ** 2)
-        print(f"--> Varianza de train ({len(training_data)} muestras): {x_train_var:.6e}")
+        training_data, validation_data, test_dataset = split_80_10_10(fr_dataset)
+        training_loader, validation_loader = make_loaders(
+            training_data, validation_data, batch_size, caez_collate_fn)
+        # Dataset pequeño: se recorre entero. Solo las 49 filas reales.
+        x_train_var = sampled_variance(
+            training_data, n_max=len(training_data), real_height=FRAUNHOFER_TAPS)
 
     elif "GIROS" in dataset_name:
-        pin_memory = torch.cuda.is_available()
-        loader_workers = 2
-
+        # (2, 540, 14), sin padding y sin etiquetas de presencia
         giros_dataset = GIROSTensorDataset(GIROS_ROOT_DIR)
+        training_data, validation_data, test_dataset = split_80_10_10(giros_dataset)
+        training_loader, validation_loader = make_loaders(
+            training_data, validation_data, batch_size, caez_collate_fn)
+        x_train_var = sampled_variance(training_data)
 
-        # Misma división y semilla que el resto: 80% train, 10% val, 10% test
-        training_data, validation_data, test_dataset = (
-            torch.utils.data.random_split(
-                giros_dataset,
-                [0.8, 0.1, 0.1],
-                generator=torch.Generator().manual_seed(42),
-            )
-        )
-
-        # caez_collate_fn vale: solo apila y deja los nombres como lista
-        training_loader = DataLoader(
-            training_data, batch_size=batch_size, num_workers=loader_workers,
-            pin_memory=pin_memory, shuffle=True, collate_fn=caez_collate_fn,
-        )
-        validation_loader = DataLoader(
-            validation_data, batch_size=batch_size, num_workers=loader_workers,
-            pin_memory=pin_memory, shuffle=False, collate_fn=caez_collate_fn,
-        )
-
-        # Varianza con una muestra fija de hasta 20.000 grids de train
-        n_var = min(20000, len(training_data))
-        var_idx = torch.randperm(
-            len(training_data), generator=torch.Generator().manual_seed(0)
-        )[:n_var].tolist()
-        var_loader = DataLoader(
-            torch.utils.data.Subset(training_data, var_idx),
-            batch_size=256, num_workers=loader_workers,
-            shuffle=False, collate_fn=caez_collate_fn,
-        )
-        total_sum, total_sq, total_n = 0.0, 0.0, 0
-        with torch.no_grad():
-            for x, _ in tqdm(var_loader, desc="Calculando varianza", unit="lote", dynamic_ncols=True):
-                x = x.double()
-                total_sum += x.sum().item()
-                total_sq += (x ** 2).sum().item()
-                total_n += x.numel()
-        mean = total_sum / total_n
-        x_train_var = float(total_sq / total_n - mean ** 2)
-        print(f"--> Varianza de train (estimada con {n_var} grids): {x_train_var:.6e}")
-
-    elif "CAEZ" in dataset_name:
-        pin_memory = torch.cuda.is_available()
-
-        
-        caez_dataset = CAEZGridTensorDataset(CAEZ_ROOT_DIR)
-        loader_workers = 2
-
-        
-        training_data, validation_data, test_dataset = (
-            torch.utils.data.random_split(
-                caez_dataset,
-                [0.8, 0.1, 0.1],
-                generator=torch.Generator().manual_seed(42),
-            )
-        )
-
-        training_loader = DataLoader(
-            training_data,
-            batch_size=batch_size,
-            num_workers=loader_workers,
-            pin_memory=pin_memory,
-            shuffle=True,
-            collate_fn=caez_collate_fn,
-        )
-        validation_loader = DataLoader(
-            validation_data,
-            batch_size=batch_size,
-            num_workers=loader_workers,
-            pin_memory=pin_memory,
-            shuffle=False,
-            collate_fn=caez_collate_fn,
-        )
-
-       
-        n_var = min(20000, len(training_data))
-        var_idx = torch.randperm(
-            len(training_data), generator=torch.Generator().manual_seed(0)
-        )[:n_var].tolist()
-        var_loader = DataLoader(
-            torch.utils.data.Subset(training_data, var_idx),
-            batch_size=256,
-            num_workers=loader_workers,
-            shuffle=False,
-            collate_fn=caez_collate_fn,
-        )
-        total_sum, total_sq, total_n = 0.0, 0.0, 0
-        with torch.no_grad():
-            for x, _ in tqdm(var_loader, desc="Calculando varianza", unit="lote", dynamic_ncols=True):
-                x = x[:, :, :273, :].double()
-                total_sum += x.sum().item()
-                total_sq += (x ** 2).sum().item()
-                total_n += x.numel()
-        mean = total_sum / total_n
-        x_train_var = float(total_sq / total_n - mean ** 2)
-        print(f"--> Varianza de train (estimada con {n_var} grids): {x_train_var:.6e}")
+    elif "5GMMGESTURE" in dataset_name:
+        # (1, 50, 56): 50 haces Tx x 56 haces Rx, sin padding (con 2 x 2 no hace falta)
+        mm_dataset = MMGestureTensorDataset(MMGESTURE_ROOT_DIR)
+        training_data, validation_data, test_dataset = split_80_10_10(mm_dataset)
+        training_loader, validation_loader = make_loaders(
+            training_data, validation_data, batch_size, caez_collate_fn)
+        x_train_var = sampled_variance(training_data)
 
     else:
         raise ValueError(
@@ -349,7 +272,8 @@ def save_model_and_results(model, results, hyperparameters, filename):
         'results': results,
         'hyperparameters': hyperparameters
     }
-    
+
+    # Si filename es una ruta absoluta o termina en .pth, úsala directamente
     if filename and (os.path.isabs(filename) or filename.endswith('.pth')):
         save_path = filename
     else:
@@ -357,6 +281,7 @@ def save_model_and_results(model, results, hyperparameters, filename):
         base_dir = os.path.join(os.getcwd(), 'results')
         save_path = os.path.join(base_dir, f"{filename}_{timestamp}.pth" if filename else f"vqvae_{timestamp}.pth")
 
+    # Crea automáticamente todas las carpetas intermedias si no existen
     os.makedirs(os.path.dirname(save_path), exist_ok=True)
-    
+
     torch.save(results_to_save, save_path)

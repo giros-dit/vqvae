@@ -8,7 +8,7 @@ from tqdm import tqdm
 
 from models.vqvae import VQVAE
 import utils
-from config import CAEZ_MODELS_DIR, FRAUNHOFER_MODELS_DIR
+from config import CAEZ_MODELS_DIR, FRAUNHOFER_MODELS_DIR, GIROS_MODELS_DIR, MMGESTURE_MODELS_DIR
 
 parser = argparse.ArgumentParser()
 
@@ -27,29 +27,39 @@ parser.add_argument("--n_embeddings", type=int, default=512)
 parser.add_argument("--beta", type=float, default=0.25)
 parser.add_argument("--learning_rate", type=float, default=3e-4)
 parser.add_argument("--log_interval", type=int, default=50)
-parser.add_argument("--dataset", type=str, default="CAEZ")
+parser.add_argument("--dataset", type=str, default="CAEZ",
+                    help="CAEZ, FRAUNHOFER, GIROS, FAWN, 5GMMGESTURE...")
 parser.add_argument(
     "--quantizer", type=str, default="original", choices=["original", "ema"],
     help="original: codebook por gradiente | ema: media móvil + reinicio de códigos muertos",
 )
 
+# Guardado del modelo
 parser.add_argument("-save", action="store_true")
 parser.add_argument(
     "--filename", type=str, default=None,
-    help="Ruta del .pth. Con --dataset CAEZ, por defecto: vqvae-models/nembeddings{K}/model.pth",
+    help="Ruta del .pth. Por defecto: <dataset>/vqvae-models.../nembeddings{K}/model.pth",
 )
 
 args = parser.parse_args()
 
+# Reducción 2 x 2 (5GmmGesture) o 4 x 1 (resto). Se guarda en los hiperparámetros del
+# checkpoint para que compressor.py construya el modelo igual.
+args.down2d = utils.get_down2d(args.dataset)
+
 if args.filename is None:
     if "CAEZ" in args.dataset:
-        args.filename = os.path.join(
-            CAEZ_MODELS_DIR, f"nembeddings{args.n_embeddings}", "model.pth"
-        )
+        models_dir = CAEZ_MODELS_DIR
     elif "FRAUNHOFER" in args.dataset:
-        args.filename = os.path.join(
-            FRAUNHOFER_MODELS_DIR, f"nembeddings{args.n_embeddings}", "model.pth"
-        )
+        models_dir = FRAUNHOFER_MODELS_DIR
+    elif "GIROS" in args.dataset:
+        models_dir = GIROS_MODELS_DIR
+    elif "5GMMGESTURE" in args.dataset:
+        models_dir = MMGESTURE_MODELS_DIR
+    else:
+        models_dir = None
+    if models_dir is not None:
+        args.filename = os.path.join(models_dir, f"nembeddings{args.n_embeddings}", "model.pth")
     else:
         args.filename = timestamp
 
@@ -65,11 +75,9 @@ training_data, validation_data, training_loader, validation_loader, x_train_var 
     utils.load_data_and_data_loaders(args.dataset, args.batch_size)
 )
 
-"""
-Configuración de canales de entrada (CAEZ = 1, I/Q de GIROS/FAWN = 2, CIFAR = 3)
-"""
 in_channels = utils.get_in_channels(args.dataset)
-print(f"--> Dataset: {args.dataset} | Canales de entrada: {in_channels}")
+print(f"--> Dataset: {args.dataset} | Canales de entrada: {in_channels} | "
+      f"Reducción: {'2 x 2' if args.down2d else '4 x 1'}")
 
 """
 Set up VQ-VAE model
@@ -83,6 +91,7 @@ model = VQVAE(
     args.beta,
     in_dim=in_channels,
     quantizer=args.quantizer,
+    down2d=args.down2d,
 ).to(device)
 print(f"--> Cuantizador: {args.quantizer}")
 
@@ -136,10 +145,7 @@ def train():
 
         if i % args.log_interval == 0:
             if args.save:
-                hyperparameters = args.__dict__
-                utils.save_model_and_results(
-                    model, results, hyperparameters, args.filename
-                )
+                utils.save_model_and_results(model, results, args.__dict__, args.filename)
 
             tqdm.write(
                 f"Update #{i} ({100 * (i + 1) / args.n_updates:.1f} %) | "
