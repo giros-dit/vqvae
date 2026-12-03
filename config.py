@@ -40,3 +40,7 @@ GIROS_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/GIROS/dataset_12-03/vqva
 MMGESTURE_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/5GmmGesture/tensored/torch.float8_e4m3fn")
 MMGESTURE_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/5GmmGesture/vqvae-models-ema")
 MMGESTURE_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/5GmmGesture/vqvaed_ema")
+
+DISCA_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_a/tensored/torch.float8_e4m3fn")
+DISCA_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_a/vqvae-models-ema")
+DISCA_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_a/vqvaed_ema")

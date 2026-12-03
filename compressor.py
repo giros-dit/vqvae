@@ -11,6 +11,7 @@ from config import (
     FRAUNHOFER_ROOT_DIR, FRAUNHOFER_MODELS_DIR, FRAUNHOFER_RECON_DIR,
     GIROS_ROOT_DIR, GIROS_MODELS_DIR, GIROS_RECON_DIR,
     MMGESTURE_ROOT_DIR, MMGESTURE_MODELS_DIR, MMGESTURE_RECON_DIR,
+    DISCA_ROOT_DIR, DISCA_MODELS_DIR, DISCA_RECON_DIR,
 )
 from models.vqvae import VQVAE
 from grid_tensor_caez_dataset import (
@@ -24,6 +25,10 @@ from grid_tensor_fraunhofer_dataset import (
 from grid_tensor_giros_dataset import (
     list_giros_files, load_giros,
     GIROS_CHANNELS, GIROS_SUBCARRIERS, GIROS_SYMBOLS,
+)
+from grid_tensor_disca_dataset import (
+    list_disca_files, load_disca,
+    DISCA_CHANNELS, DISCA_VELOCIDADES, DISCA_INSTANTES, DISCA_FILAS_REALES,
 )
 from grid_tensor_5gmmgesture_dataset import MMGestureTensorDataset
 
@@ -49,6 +54,10 @@ DATASETS = {
     "5GMMGESTURE": dict(input_dir=MMGESTURE_ROOT_DIR, models_dir=MMGESTURE_MODELS_DIR,
                         recon_dir=MMGESTURE_RECON_DIR,
                         in_dim=1, height=50, padded_height=50, width=56, down2d=True),
+    "DISCA": dict(input_dir=DISCA_ROOT_DIR, models_dir=DISCA_MODELS_DIR, recon_dir=DISCA_RECON_DIR,
+                  in_dim=DISCA_CHANNELS, height=DISCA_VELOCIDADES,
+                  padded_height=DISCA_VELOCIDADES, width=DISCA_INSTANTES, down2d=True,
+                  rows=DISCA_FILAS_REALES),
 }
 
 
@@ -181,14 +190,22 @@ def main():
   elif args.dataset == "5GMMGESTURE":
     files = list(MMGestureTensorDataset(args.input_dir).tensor_files)
     load = load_grid
+  elif args.dataset == "DISCA":
+    files, filas_csv = list_disca_files(args.input_dir, verbose=True)
+    load = load_disca
   else:
     files = sorted(glob.glob(os.path.join(args.input_dir, "*.pt")))
     load = load_grid
   if len(files) == 0:
     raise RuntimeError(f"No se encontraron archivos .pt en el directorio: {args.input_dir}")
 
-  # Mismo split que en utils.load_data_and_data_loaders (semilla 42)
-  test_files = test_split_files(files)
+    # Mismo split que en utils.load_data_and_data_loaders
+  if args.dataset == "DISCA":
+    # DISC-A: el test sale de split_disca.csv (reparto por grabación)
+    test_files = {f for f, r in zip(files, filas_csv) if r["split"] == "test"}
+  else:
+    # Resto: random_split con semilla 42
+    test_files = test_split_files(files)
 
   if args.only_test:
     extras = set(args.extra_grids)
@@ -234,6 +251,11 @@ def main():
       recon = out_tensor.to(torch.float32)
       if recon.ndim == 2:
         recon = recon.unsqueeze(0)
+      if "rows" in cfg:
+        # Solo las filas reales (en DISC-A se quita el relleno del centro)
+        orig_crop = orig_crop[:, cfg["rows"], :]
+        recon = recon[:, cfg["rows"], :]
+      ratio = nmse_ratio(orig_crop, recon)
       ratio = nmse_ratio(orig_crop, recon)
       if ratio is not None:
         nmse_all.append(ratio)

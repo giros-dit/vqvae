@@ -8,7 +8,9 @@ from tqdm import tqdm
 
 from models.vqvae import VQVAE
 import utils
-from config import CAEZ_MODELS_DIR, FRAUNHOFER_MODELS_DIR, GIROS_MODELS_DIR, MMGESTURE_MODELS_DIR
+from config import (
+    CAEZ_MODELS_DIR, FRAUNHOFER_MODELS_DIR, GIROS_MODELS_DIR, MMGESTURE_MODELS_DIR, DISCA_MODELS_DIR,
+)
 
 parser = argparse.ArgumentParser()
 

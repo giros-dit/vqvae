@@ -20,6 +20,12 @@ from config import DATA_BASE_DIR
 
 D = os.path.join(DATA_BASE_DIR, "datasets")
 
+# Ejes físicos de DISC-A: columna cada 32 paquetes de 0,27 ms; fila i = velocidad (i - 32) * DV
+DISCA_DT = 32 * 2.7e-4                          # s entre columnas (8,64 ms)
+DISCA_DV = (3e8 / 60e9) / (2 * 64 * 2.7e-4)     # m/s entre filas (0,145)
+DISCA_EXTENT = [0, 64 * DISCA_DT, -32.5 * DISCA_DV, 31.5 * DISCA_DV]
+DISCA_FILAS_REALES = [i for i in range(64) if i not in range(30, 35)]
+
 # db=True: se dibuja 10*log10(valor) (para datos de potencia muy picudos)
 DATASETS = {
     "FAWN": dict(
@@ -43,6 +49,15 @@ DATASETS = {
         recon=os.path.join(D, "5GmmGesture/vqvaed_{q}"),
         ylabel="Haz Tx", xlabel="Haz Rx", db=True, fig_h=3.4,
         cbar="Potencia (dB)"),
+
+    # DISC-A: espectrograma micro-Doppler. Velocidad abajo-arriba (origin="lower") en m/s,
+    # tiempo en s. El NMSE solo cuenta las 59 filas reales (rows), como en el compressor.
+    "DISCA": dict(
+        orig=os.path.join(D, "DISC/disc_a/tensored/torch.float8_e4m3fn"),
+        recon=os.path.join(D, "DISC/disc_a/vqvaed_{q}"),
+        ylabel="Velocidad (m/s)", xlabel="Tiempo (s)", fig_h=3.4,
+        cbar="Valor normalizado", origin="lower", extent=DISCA_EXTENT,
+        rows=DISCA_FILAS_REALES),
 }
 
 DB_FLOOR = 1e-4   # valor mínimo antes de pasar a dB (evita log de 0 o de negativos)
@@ -69,7 +84,11 @@ def to_image(t, db=False):
     return img
 
 
-def nmse_db(orig, recon):
+def nmse_db(orig, recon, rows=None):
+    """NMSE en lineal (sobre los tensores, no sobre la imagen) y pasado a dB.
+    Con rows solo cuentan esas filas."""
+    if rows is not None:
+        orig, recon = orig[:, rows, :], recon[:, rows, :]
     """NMSE en lineal (sobre los tensores, no sobre la imagen) y pasado a dB."""
     mse = torch.mean((orig - recon) ** 2).item()
     power = torch.mean(orig ** 2).item()
@@ -104,7 +123,7 @@ def main():
         h = min(orig.shape[-2], recon.shape[-2])
         w = min(orig.shape[-1], recon.shape[-1])
         o, r = orig[:, :h, :w], recon[:, :h, :w]
-        n = nmse_db(o, r)
+        n = nmse_db(o, r, cfg.get("rows"))
         print(f"K={k}: NMSE de esta muestra = {n:.2f} dB")
         panels.append((f"$K = {k}$\n{n:.1f} dB", to_image(r, db)))
 
@@ -118,7 +137,8 @@ def main():
                              sharey=True, constrained_layout=True)
     for ax, (title, img) in zip(axes, panels):
         im = ax.imshow(img, aspect="auto", cmap="viridis", interpolation="nearest",
-                       vmin=vmin, vmax=vmax)
+                     vmin=vmin, vmax=vmax, origin=cfg.get("origin", "upper"),
+                       extent=cfg.get("extent"))
         ax.set_title(title, fontsize=10)
         ax.set_xlabel(cfg["xlabel"], fontsize=8)
         ax.tick_params(labelsize=7)
