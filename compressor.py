@@ -12,6 +12,7 @@ from config import (
     GIROS_ROOT_DIR, GIROS_MODELS_DIR, GIROS_RECON_DIR,
     MMGESTURE_ROOT_DIR, MMGESTURE_MODELS_DIR, MMGESTURE_RECON_DIR,
     DISCA_ROOT_DIR, DISCA_MODELS_DIR, DISCA_RECON_DIR,
+    DISCB_ROOT_DIR, DISCB_MODELS_DIR, DISCB_RECON_DIR,
 )
 from models.vqvae import VQVAE
 from grid_tensor_caez_dataset import (
@@ -30,13 +31,20 @@ from grid_tensor_disca_dataset import (
     list_disca_files, load_disca,
     DISCA_CHANNELS, DISCA_VELOCIDADES, DISCA_INSTANTES, DISCA_FILAS_REALES,
 )
+from grid_tensor_discb_dataset import (
+    list_discb_files, load_discb,
+    DISCB_CHANNELS, DISCB_VELOCIDADES, DISCB_INSTANTES,
+    DISCB_FILAS_SIN_CENTRO, DISCB_FILAS_TODAS,
+)
 from grid_tensor_5gmmgesture_dataset import MMGestureTensorDataset
 
 # Configuración por dataset.
 #   models_dir -> el modelo de K embeddings está en models_dir/nembeddings{K}/model.pth
 #   recon_dir  -> las reconstrucciones van a recon_dir/torch.float8_e4m3fn_{K}/
 #   height     -> filas reales; padded_height -> filas tras el padding; width -> columnas
-#   down2d     -> True si el modelo reduce 2 x 2 (5GmmGesture)
+#   down2d     -> True si el modelo reduce 2 x 2 (5GmmGesture, DISC-A, DISC-B)
+#   rows       -> (opcional) filas que cuentan en el NMSE principal
+#   rows_alt   -> (opcional) filas de una segunda medida del NMSE (DISC-B: las 64)
 DATASETS = {
     "FAWN": dict(input_dir=FAWN_ROOT_DIR, models_dir=FAWN_MODELS_DIR, recon_dir=FAWN_RECON_DIR,
                  in_dim=2, height=360, padded_height=360, width=6, down2d=False),
@@ -58,6 +66,14 @@ DATASETS = {
                   in_dim=DISCA_CHANNELS, height=DISCA_VELOCIDADES,
                   padded_height=DISCA_VELOCIDADES, width=DISCA_INSTANTES, down2d=True,
                   rows=DISCA_FILAS_REALES),
+    # DISC-B: NMSE principal sin la raya de velocidad cero (filas 31-33) y, además,
+    # NMSE con las 64 filas (rows_alt)
+    "DISCB": dict(input_dir=DISCB_ROOT_DIR, models_dir=DISCB_MODELS_DIR, recon_dir=DISCB_RECON_DIR,
+                  in_dim=DISCB_CHANNELS, height=DISCB_VELOCIDADES,
+                  padded_height=DISCB_VELOCIDADES, width=DISCB_INSTANTES, down2d=True,
+                  rows=DISCB_FILAS_SIN_CENTRO, rows_alt=DISCB_FILAS_TODAS,
+                  rows_label="sin la raya central (filas 31-33)",
+                  rows_alt_label="con las 64 filas"),
 }
 
 
@@ -193,15 +209,18 @@ def main():
   elif args.dataset == "DISCA":
     files, filas_csv = list_disca_files(args.input_dir, verbose=True)
     load = load_disca
+  elif args.dataset == "DISCB":
+    files, filas_csv = list_discb_files(args.input_dir, verbose=True)
+    load = load_discb
   else:
     files = sorted(glob.glob(os.path.join(args.input_dir, "*.pt")))
     load = load_grid
   if len(files) == 0:
     raise RuntimeError(f"No se encontraron archivos .pt en el directorio: {args.input_dir}")
 
-    # Mismo split que en utils.load_data_and_data_loaders
-  if args.dataset == "DISCA":
-    # DISC-A: el test sale de split_disca.csv (reparto por grabación)
+  # Mismo split que en utils.load_data_and_data_loaders
+  if args.dataset in ("DISCA", "DISCB"):
+    # DISC-A y DISC-B: el test sale del CSV del reparto (por grabación)
     test_files = {f for f, r in zip(files, filas_csv) if r["split"] == "test"}
   else:
     # Resto: random_split con semilla 42
@@ -218,6 +237,7 @@ def main():
     print(f"--> Procesando {len(files)} tensores ({len(test_files)} del test split)...")
 
   nmse_all, nmse_test = [], []
+  nmse_all_alt, nmse_test_alt = [], []      # segunda medida (solo si el dataset tiene rows_alt)
 
   with torch.no_grad():
     pbar = tqdm(to_process, desc="Comprimiendo", unit="grid", dynamic_ncols=True)
@@ -251,11 +271,17 @@ def main():
       recon = out_tensor.to(torch.float32)
       if recon.ndim == 2:
         recon = recon.unsqueeze(0)
+      if "rows_alt" in cfg:
+        # Segunda medida (en DISC-B, con las 64 filas)
+        ratio_alt = nmse_ratio(orig_crop[:, cfg["rows_alt"], :], recon[:, cfg["rows_alt"], :])
+        if ratio_alt is not None:
+          nmse_all_alt.append(ratio_alt)
+          if f in test_files:
+            nmse_test_alt.append(ratio_alt)
       if "rows" in cfg:
-        # Solo las filas reales (en DISC-A se quita el relleno del centro)
+        # Solo las filas que cuentan (DISC-A: sin el relleno; DISC-B: sin la raya central)
         orig_crop = orig_crop[:, cfg["rows"], :]
         recon = recon[:, cfg["rows"], :]
-      ratio = nmse_ratio(orig_crop, recon)
       ratio = nmse_ratio(orig_crop, recon)
       if ratio is not None:
         nmse_all.append(ratio)
@@ -272,6 +298,11 @@ def main():
   if not args.only_test:
     print(f"\nNMSE medio (todos los grids): {to_db(nmse_all):.2f} dB")
   print(f"NMSE medio (solo test split):  {to_db(nmse_test):.2f} dB  <- este es el de la curva")
+  if "rows_alt" in cfg:
+    print(f"  (el NMSE de arriba es {cfg['rows_label']})")
+    if not args.only_test:
+      print(f"NMSE medio (todos los grids), {cfg['rows_alt_label']}: {to_db(nmse_all_alt):.2f} dB")
+    print(f"NMSE medio (solo test split), {cfg['rows_alt_label']}:  {to_db(nmse_test_alt):.2f} dB")
   print(f"Grids de test con NMSE: {len(nmse_test)}")
 
 

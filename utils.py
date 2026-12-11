@@ -8,6 +8,7 @@ import torch.nn.functional as F
 import sys
 from config import (
         FAWN_ROOT_DIR, CAEZ_ROOT_DIR, FRAUNHOFER_ROOT_DIR, GIROS_ROOT_DIR, MMGESTURE_ROOT_DIR,DISCA_ROOT_DIR,
+        DISCB_ROOT_DIR,
 )
 from datasets.block import BlockDataset, LatentBlockDataset
 import numpy as np
@@ -24,11 +25,13 @@ from grid_tensor_fraunhofer_dataset import FraunhoferTensorDataset, FRAUNHOFER_T
 from grid_tensor_giros_dataset import GIROSTensorDataset
 from grid_tensor_5gmmgesture_dataset import MMGestureTensorDataset
 from grid_tensor_disca_dataset import DISCATensorDataset, DISCA_FILAS_REALES
+from grid_tensor_discb_dataset import DISCBTensorDataset, DISCB_FILAS_SIN_CENTRO
 
 def get_in_channels(dataset_name):
     """Número de canales de entrada según el dataset."""
     if ("CAEZ" in dataset_name or "FRAUNHOFER" in dataset_name
-            or "5GMMGESTURE" in dataset_name or "DISCA" in dataset_name):
+            or "5GMMGESTURE" in dataset_name or "DISCA" in dataset_name
+            or "DISCB" in dataset_name):
         return 1
     if "GIROS" in dataset_name or "FAWN" in dataset_name:
         return 2
@@ -37,8 +40,8 @@ def get_in_channels(dataset_name):
 
 def get_down2d(dataset_name):
     """True si el encoder debe reducir 2 x 2 (los dos ejes) en lugar de 4 x 1.
-    Se usa en los datasets que son imágenes 2D: 5GmmGesture y los espectrogramas de DISC-A."""
-    return "5GMMGESTURE" in dataset_name or "DISCA" in dataset_name
+    Se usa en los datasets que son imágenes 2D: 5GmmGesture y los espectrogramas de DISC-A y DISC-B."""
+    return "5GMMGESTURE" in dataset_name or "DISCA" in dataset_name or "DISCB" in dataset_name
 
 
 def load_cifar():
@@ -121,7 +124,7 @@ def pad_collate_fn(batch):
 
 def caez_collate_fn(batch):
     """Apila los tensores (ya con su forma final) y deja los nombres como lista.
-    Se usa en CAEZ, Fraunhofer, GIROS y 5GmmGesture."""
+    Se usa en CAEZ, Fraunhofer, GIROS, 5GmmGesture, DISC-A y DISC-B."""
     tensors, labels = zip(*batch)
     return torch.stack([t.float() for t in tensors], dim=0), list(labels)
 
@@ -163,7 +166,7 @@ def sampled_variance(training_data, n_max=20000, real_height=None, rows=None, wo
     Varianza del train estimada con una muestra fija de hasta n_max grids (semilla 0,
     así sale el mismo valor en cada ejecución). Con real_height se ignoran las filas
     de padding (solo cuentan las real_height primeras filas). Con rows solo cuentan
-    esas filas (DISC-A: las 59 reales, sin el relleno del centro).
+    esas filas (DISC-A: las 59 reales, sin el relleno; DISC-B: sin la raya central).
     """
     n_var = min(n_max, len(training_data))
     var_idx = torch.randperm(
@@ -270,6 +273,17 @@ def load_data_and_data_loaders(dataset_name, batch_size):
         # Dataset pequeño: se recorre entero. Solo las 59 filas reales.
         x_train_var = sampled_variance(
             training_data, n_max=len(training_data), rows=DISCA_FILAS_REALES)
+
+    elif "DISCB" in dataset_name:
+        # (1, 64, 64): 64 velocidades x 64 instantes, todas con datos. Las filas 31-33 son la
+        # raya de velocidad cero: se entrena con ellas, pero no cuentan en la varianza ni en
+        # el NMSE principal. Reparto por grabación desde split_discb.csv.
+        training_data = DISCBTensorDataset(DISCB_ROOT_DIR, split="train")
+        validation_data = DISCBTensorDataset(DISCB_ROOT_DIR, split="val")
+        training_loader, validation_loader = make_loaders(
+            training_data, validation_data, batch_size, caez_collate_fn)
+        x_train_var = sampled_variance(
+            training_data, n_max=len(training_data), rows=DISCB_FILAS_SIN_CENTRO)
 
     else:
         raise ValueError(

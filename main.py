@@ -10,9 +10,11 @@ from models.vqvae import VQVAE
 import utils
 from config import (
     CAEZ_MODELS_DIR, FRAUNHOFER_MODELS_DIR, GIROS_MODELS_DIR, MMGESTURE_MODELS_DIR, DISCA_MODELS_DIR,
+    DISCB_MODELS_DIR,
 )
 from grid_tensor_fraunhofer_dataset import FRAUNHOFER_TAPS
 from grid_tensor_disca_dataset import DISCA_FILAS_REALES
+from grid_tensor_discb_dataset import DISCB_FILAS_SIN_CENTRO
 
 parser = argparse.ArgumentParser()
 
@@ -32,7 +34,7 @@ parser.add_argument("--beta", type=float, default=0.25)
 parser.add_argument("--learning_rate", type=float, default=3e-4)
 parser.add_argument("--log_interval", type=int, default=50)
 parser.add_argument("--dataset", type=str, default="CAEZ",
-                    help="CAEZ, FRAUNHOFER, GIROS, FAWN, 5GMMGESTURE, DISCA...")
+                    help="CAEZ, FRAUNHOFER, GIROS, FAWN, 5GMMGESTURE, DISCA, DISCB...")
 parser.add_argument(
     "--quantizer", type=str, default="original", choices=["original", "ema"],
     help="original: codebook por gradiente | ema: media móvil + reinicio de códigos muertos",
@@ -57,7 +59,7 @@ parser.add_argument(
 
 args = parser.parse_args()
 
-# Reducción 2 x 2 (5GmmGesture y DISC-A) o 4 x 1 (resto). Se guarda en los hiperparámetros del
+# Reducción 2 x 2 (5GmmGesture, DISC-A y DISC-B) o 4 x 1 (resto). Se guarda en los hiperparámetros del
 # checkpoint para que compressor.py construya el modelo igual.
 args.down2d = utils.get_down2d(args.dataset)
 
@@ -72,6 +74,8 @@ if args.filename is None:
         models_dir = MMGESTURE_MODELS_DIR
     elif "DISCA" in args.dataset:
         models_dir = DISCA_MODELS_DIR
+    elif "DISCB" in args.dataset:
+        models_dir = DISCB_MODELS_DIR
     else:
         models_dir = None
     if models_dir is not None:
@@ -110,6 +114,8 @@ def filas_nmse(dataset_name):
     """Filas que cuentan en el NMSE de validación (sin el padding / relleno), igual que el compressor."""
     if "DISCA" in dataset_name:
         return DISCA_FILAS_REALES                 # sin las filas 30-34 de relleno
+    if "DISCB" in dataset_name:
+        return DISCB_FILAS_SIN_CENTRO             # sin la raya de velocidad cero (31-33)
     if "CAEZ" in dataset_name:
         return list(range(273))                   # sin el padding 273 -> 276
     if "FRAUNHOFER" in dataset_name:

@@ -105,10 +105,15 @@ def main():
         tabla_entrenamiento(rec_s, perp_s, w, n)
 
         val = None
-        if r.get("val_updates"):
-            best_u = tabla_validacion(r["val_updates"], r["val_nmse_db"],
-                                      r["val_perplexities"], args.tolerancia)
-            val = (r["val_updates"], r["val_nmse_db"], best_u)
+        vu, vn, vp = r.get("val_updates"), r.get("val_nmse_db"), r.get("val_perplexities")
+        if not vu and vn and isinstance(vn[0], (tuple, list)):
+            # Formato del VQGAN: val_nmse_db = [(update, dB), ...] y sin perplejidad de validación
+            vu = [u for u, _ in vn]
+            vn = [d for _, d in vn]
+            vp = [float("nan")] * len(vn)
+        if vu:
+            best_u = tabla_validacion(vu, vn, vp, args.tolerancia)
+            val = (vu, vn, best_u)
         datos.append((label, x, rec_s, perp_s, val))
 
     hay_val = any(d[4] is not None for d in datos)

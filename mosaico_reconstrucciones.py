@@ -26,6 +26,12 @@ DISCA_DV = (3e8 / 60e9) / (2 * 64 * 2.7e-4)     # m/s entre filas (0,145)
 DISCA_EXTENT = [0, 64 * DISCA_DT, -32.5 * DISCA_DV, 31.5 * DISCA_DV]
 DISCA_FILAS_REALES = [i for i in range(64) if i not in range(30, 35)]
 
+# DISC-B: columna cada ~8,9 ms (medido con la CIR); paquete cada 8,9/32 ms
+DISCB_DT = 8.9e-3
+DISCB_DV = (3e8 / 60e9) / (2 * 64 * (DISCB_DT / 32))
+DISCB_EXTENT = [0, 64 * DISCB_DT, -32.5 * DISCB_DV, 31.5 * DISCB_DV]
+DISCB_FILAS_SIN_CENTRO = [i for i in range(64) if i not in (31, 32, 33)]
+
 # db=True: se dibuja 10*log10(valor) (para datos de potencia muy picudos)
 DATASETS = {
     "FAWN": dict(
@@ -58,6 +64,15 @@ DATASETS = {
         ylabel="Velocidad (m/s)", xlabel="Tiempo (s)", fig_h=3.4,
         cbar="Valor normalizado", origin="lower", extent=DISCA_EXTENT,
         rows=DISCA_FILAS_REALES),
+
+    # DISC-B (solo SINGLE): igual que DISC-A. El NMSE de cada panel no cuenta la raya de
+    # velocidad cero (filas 31-33), como el NMSE principal del compressor.
+    "DISCB": dict(
+        orig=os.path.join(D, "DISC/disc_b/tensored/torch.float8_e4m3fn"),
+        recon=os.path.join(D, "DISC/disc_b/vqvaed_{q}"),
+        ylabel="Velocidad (m/s)", xlabel="Tiempo (s)", fig_h=3.4,
+        cbar="Valor normalizado", origin="lower", extent=DISCB_EXTENT,
+        rows=DISCB_FILAS_SIN_CENTRO),
 }
 
 DB_FLOOR = 1e-4   # valor mínimo antes de pasar a dB (evita log de 0 o de negativos)
@@ -89,7 +104,6 @@ def nmse_db(orig, recon, rows=None):
     Con rows solo cuentan esas filas."""
     if rows is not None:
         orig, recon = orig[:, rows, :], recon[:, rows, :]
-    """NMSE en lineal (sobre los tensores, no sobre la imagen) y pasado a dB."""
     mse = torch.mean((orig - recon) ** 2).item()
     power = torch.mean(orig ** 2).item()
     if mse <= 0 or power <= 0:
@@ -137,7 +151,7 @@ def main():
                              sharey=True, constrained_layout=True)
     for ax, (title, img) in zip(axes, panels):
         im = ax.imshow(img, aspect="auto", cmap="viridis", interpolation="nearest",
-                     vmin=vmin, vmax=vmax, origin=cfg.get("origin", "upper"),
+                       vmin=vmin, vmax=vmax, origin=cfg.get("origin", "upper"),
                        extent=cfg.get("extent"))
         ax.set_title(title, fontsize=10)
         ax.set_xlabel(cfg["xlabel"], fontsize=8)
