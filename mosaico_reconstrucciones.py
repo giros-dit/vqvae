@@ -68,8 +68,8 @@ DATASETS = {
     # DISC-B (solo SINGLE): igual que DISC-A. El NMSE de cada panel no cuenta la raya de
     # velocidad cero (filas 31-33), como el NMSE principal del compressor.
     "DISCB": dict(
-        orig=os.path.join(D, "DISC/disc_b/tensored/torch.float8_e4m3fn"),
-        recon=os.path.join(D, "DISC/disc_b/vqvaed_{q}"),
+        orig=os.path.join(D, "DISC/disc_b/single/tensored/torch.float8_e4m3fn"),
+        recon=os.path.join(D, "DISC/disc_b/single/vqvaed_{q}"),
         ylabel="Velocidad (m/s)", xlabel="Tiempo (s)", fig_h=3.4,
         cbar="Valor normalizado", origin="lower", extent=DISCB_EXTENT,
         rows=DISCB_FILAS_SIN_CENTRO),

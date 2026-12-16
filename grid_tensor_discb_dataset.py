@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-Dataset DISC-B (espectrogramas micro-Doppler, solo SINGLE) para el VQ-VAE.
+Dataset DISC-B (espectrogramas micro-Doppler) para el VQ-VAE.
+
+Sirve para SINGLE (split_discb.csv, de tensorizar_disc_b.py) y para MULTIPLE
+(split_discbm.csv, de tensorizar_disc_b_multiple.py): se elige con csv_nombre.
+En MULTIPLE (ancho 61) las filas 31-33 son relleno con ceros, así que el NMSE se mide
+sin ellas (DISCB_FILAS_SIN_CENTRO, las mismas filas que el NMSE principal de SINGLE).
 
 Lee los trozos que hizo tensorizar_disc_b.py:
   - cada .pt es un tensor (1, 64, 64) en float8_e4m3fn: 64 velocidades x 64 instantes;
@@ -29,26 +34,27 @@ DISCB_INSTANTES = 64            # columnas (eje horizontal), unos 0,57 s
 DISCB_FILAS_CENTRALES = [31, 32, 33]   # raya de velocidad cero
 DISCB_FILAS_SIN_CENTRO = [i for i in range(DISCB_VELOCIDADES) if i not in DISCB_FILAS_CENTRALES]
 DISCB_FILAS_TODAS = list(range(DISCB_VELOCIDADES))
-DISCB_SPLIT_CSV = "split_discb.csv"
+DISCB_SPLIT_CSV = "split_discb.csv"        # SINGLE
+DISCBM_SPLIT_CSV = "split_discbm.csv"      # MULTIPLE (ancho 61)
 SPLITS = ("train", "val", "test")
 
 
-def leer_split_discb(root_dir):
-    """Devuelve las filas de split_discb.csv como lista de diccionarios (en el orden del CSV)."""
-    ruta = os.path.join(root_dir, DISCB_SPLIT_CSV)
+def leer_split_discb(root_dir, csv_nombre=DISCB_SPLIT_CSV):
+    """Devuelve las filas del CSV del reparto como lista de diccionarios (en el orden del CSV)."""
+    ruta = os.path.join(root_dir, csv_nombre)
     if not os.path.isfile(ruta):
-        raise FileNotFoundError(f"No encuentro {ruta}. Lanza antes tensorizar_disc_b.py.")
+        raise FileNotFoundError(f"No encuentro {ruta}. Lanza antes el tensorizador.")
     with open(ruta, newline="") as f:
         return list(csv.DictReader(f))
 
 
-def list_discb_files(root_dir, split=None, verbose=False):
+def list_discb_files(root_dir, split=None, verbose=False, csv_nombre=DISCB_SPLIT_CSV):
     """
     Lista de ficheros .pt (rutas completas) de un split, en el orden del CSV
     (ordenados por grabación y trozo). split=None devuelve todos.
     Devuelve (ficheros, filas_del_csv).
     """
-    filas = leer_split_discb(root_dir)
+    filas = leer_split_discb(root_dir, csv_nombre)
     if split is not None:
         if split not in SPLITS:
             raise ValueError(f"split debe ser uno de {SPLITS} o None, no '{split}'")
@@ -58,7 +64,8 @@ def list_discb_files(root_dir, split=None, verbose=False):
     if faltan:
         raise FileNotFoundError(f"Faltan {len(faltan)} ficheros del CSV; el primero: {faltan[0]}")
     if verbose:
-        print(f"--> DISC-B ({split if split else 'todos'}): {len(ficheros)} trozos en {root_dir}")
+        print(f"--> DISC-B, {csv_nombre} ({split if split else 'todos'}): "
+              f"{len(ficheros)} trozos en {root_dir}")
     return ficheros, filas
 
 
@@ -77,11 +84,12 @@ class DISCBTensorDataset(Dataset):
     (sirven luego para el NMSE por actividad y para la CNN).
     """
 
-    def __init__(self, root_dir, split=None, data_type=torch.float32):
+    def __init__(self, root_dir, split=None, data_type=torch.float32, csv_nombre=DISCB_SPLIT_CSV):
         self.root_dir = root_dir
         self.split = split
         self.data_type = data_type
-        self.tensor_files, filas = list_discb_files(root_dir, split, verbose=True)
+        self.tensor_files, filas = list_discb_files(root_dir, split, verbose=True,
+                                                    csv_nombre=csv_nombre)
         self.actividades = [r["actividad"] for r in filas]
         self.grabaciones = [r["grabacion"] for r in filas]
 
@@ -103,22 +111,24 @@ class DISCBTensorDataset(Dataset):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Prueba de DISCBTensorDataset")
     parser.add_argument("--dataset_path", type=str, required=True)
+    parser.add_argument("--csv", type=str, default=DISCB_SPLIT_CSV,
+                        help=f"{DISCB_SPLIT_CSV} (SINGLE) o {DISCBM_SPLIT_CSV} (MULTIPLE)")
     args = parser.parse_args()
     root = os.path.expanduser(args.dataset_path)
 
     grabaciones = {}
     for s in SPLITS:
-        ds = DISCBTensorDataset(root, split=s)
-        grabaciones[s] = set(ds.grabaciones)
-        print(f"    {s}: {len(ds)} trozos, {len(grabaciones[s])} grabaciones, "
-              f"por actividad {dict(sorted(Counter(ds.actividades).items()))}")
+        _, filas = list_discb_files(root, s, csv_nombre=args.csv)
+        grabaciones[s] = {r["grabacion"] for r in filas}
+        print(f"    {s}: {len(filas)} trozos, {len(grabaciones[s])} grabaciones, "
+              f"por actividad {dict(sorted(Counter(r['actividad'] for r in filas).items()))}")
 
     cruzadas = (grabaciones["train"] & grabaciones["val"]) | (grabaciones["train"] & grabaciones["test"]) \
         | (grabaciones["val"] & grabaciones["test"])
     assert not cruzadas, f"Hay grabaciones en más de un split: {sorted(cruzadas)[:5]}"
     print("[OK] Ninguna grabación está en dos splits.")
 
-    ds = DISCBTensorDataset(root, split="train")
+    ds = DISCBTensorDataset(root, split=None, csv_nombre=args.csv)
     raw = torch.load(ds.tensor_files[0], weights_only=False)
     print(f"Fichero en disco: forma {tuple(raw.shape)}, dtype {raw.dtype}")
     x, nombre = ds[random.randrange(len(ds))]

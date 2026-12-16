@@ -13,6 +13,7 @@ from config import (
     MMGESTURE_ROOT_DIR, MMGESTURE_MODELS_DIR, MMGESTURE_RECON_DIR,
     DISCA_ROOT_DIR, DISCA_MODELS_DIR, DISCA_RECON_DIR,
     DISCB_ROOT_DIR, DISCB_MODELS_DIR, DISCB_RECON_DIR,
+    DISCBM_ROOT_DIR, DISCBM_MODELS_DIR, DISCBM_RECON_DIR,
 )
 from models.vqvae import VQVAE
 from grid_tensor_caez_dataset import (
@@ -34,7 +35,7 @@ from grid_tensor_disca_dataset import (
 from grid_tensor_discb_dataset import (
     list_discb_files, load_discb,
     DISCB_CHANNELS, DISCB_VELOCIDADES, DISCB_INSTANTES,
-    DISCB_FILAS_SIN_CENTRO, DISCB_FILAS_TODAS,
+    DISCB_FILAS_SIN_CENTRO, DISCB_FILAS_TODAS, DISCBM_SPLIT_CSV,
 )
 from grid_tensor_5gmmgesture_dataset import MMGestureTensorDataset
 
@@ -74,6 +75,14 @@ DATASETS = {
                   rows=DISCB_FILAS_SIN_CENTRO, rows_alt=DISCB_FILAS_TODAS,
                   rows_label="sin la raya central (filas 31-33)",
                   rows_alt_label="con las 64 filas"),
+    # DISC-B MULTIPLE (ancho 61 rellenado a 64): las filas 31-33 son ceros de relleno, así
+    # que solo hay un NMSE, sin ellas (mismas filas que el NMSE principal de SINGLE).
+    # Por defecto usa los modelos de SINGLE y todos los trozos son de test.
+    "DISCBM": dict(input_dir=DISCBM_ROOT_DIR, models_dir=DISCBM_MODELS_DIR,
+                   recon_dir=DISCBM_RECON_DIR,
+                   in_dim=DISCB_CHANNELS, height=DISCB_VELOCIDADES,
+                   padded_height=DISCB_VELOCIDADES, width=DISCB_INSTANTES, down2d=True,
+                   rows=DISCB_FILAS_SIN_CENTRO),
 }
 
 
@@ -212,6 +221,9 @@ def main():
   elif args.dataset == "DISCB":
     files, filas_csv = list_discb_files(args.input_dir, verbose=True)
     load = load_discb
+  elif args.dataset == "DISCBM":
+    files, filas_csv = list_discb_files(args.input_dir, verbose=True, csv_nombre=DISCBM_SPLIT_CSV)
+    load = load_discb
   else:
     files = sorted(glob.glob(os.path.join(args.input_dir, "*.pt")))
     load = load_grid
@@ -219,9 +231,11 @@ def main():
     raise RuntimeError(f"No se encontraron archivos .pt en el directorio: {args.input_dir}")
 
   # Mismo split que en utils.load_data_and_data_loaders
-  if args.dataset in ("DISCA", "DISCB"):
-    # DISC-A y DISC-B: el test sale del CSV del reparto (por grabación)
+  info_csv = {}
+  if args.dataset in ("DISCA", "DISCB", "DISCBM"):
+    # DISC-A y DISC-B: el test sale del CSV del reparto (por grabación o por experimento)
     test_files = {f for f, r in zip(files, filas_csv) if r["split"] == "test"}
+    info_csv = dict(zip(files, filas_csv))      # para el NMSE por actividad y por equipo
   else:
     # Resto: random_split con semilla 42
     test_files = test_split_files(files)
@@ -238,6 +252,7 @@ def main():
 
   nmse_all, nmse_test = [], []
   nmse_all_alt, nmse_test_alt = [], []      # segunda medida (solo si el dataset tiene rows_alt)
+  nmse_grupo = {}                           # (columna del CSV, valor) -> NMSE de test
 
   with torch.no_grad():
     pbar = tqdm(to_process, desc="Comprimiendo", unit="grid", dynamic_ncols=True)
@@ -287,6 +302,9 @@ def main():
         nmse_all.append(ratio)
         if f in test_files:
           nmse_test.append(ratio)
+          for col in ("actividad", "equipo"):
+            if f in info_csv and col in info_csv[f]:
+              nmse_grupo.setdefault((col, info_csv[f][col]), []).append(ratio)
 
       if (idx + 1) % 500 == 0 and nmse_all:
         pbar.set_postfix(nmse_dB=f"{10 * np.log10(np.mean(nmse_all)):.2f}")
@@ -304,6 +322,14 @@ def main():
       print(f"NMSE medio (todos los grids), {cfg['rows_alt_label']}: {to_db(nmse_all_alt):.2f} dB")
     print(f"NMSE medio (solo test split), {cfg['rows_alt_label']}:  {to_db(nmse_test_alt):.2f} dB")
   print(f"Grids de test con NMSE: {len(nmse_test)}")
+  if nmse_grupo:
+    # Solo DISC: NMSE de test (filas principales) por actividad y, si existe, por equipo
+    for col in ("actividad", "equipo"):
+      claves = sorted(v for c, v in nmse_grupo if c == col)
+      if claves:
+        print(f"NMSE de test por {col}: " + " | ".join(
+            f"{v} {to_db(nmse_grupo[(col, v)]):.2f} dB ({len(nmse_grupo[(col, v)])})"
+            for v in claves))
 
 
 if __name__ == "__main__":

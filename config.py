@@ -45,6 +45,14 @@ DISCA_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_a/tensored/torc
 DISCA_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_a/vqvae-models-ema")
 DISCA_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_a/vqvaed_ema")
 
-DISCB_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/tensored/torch.float8_e4m3fn")
-DISCB_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/vqvae-models-ema")
-DISCB_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/vqvaed_ema")
+# DISC-B SINGLE: desde el 14/12/2026 todo está en disc_b/single/
+DISCB_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/single/tensored/torch.float8_e4m3fn")
+DISCB_MODELS_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/single/vqvae-models-ema")
+DISCB_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/single/vqvaed_ema")
+
+# DISC-B MULTIPLE (solo ancho 61, rellenado a 64 filas): de momento se prueban los modelos de
+# SINGLE, así que DISCBM_MODELS_DIR apunta a los de SINGLE. Las reconstrucciones van a
+# multiple/vqvaed_modelo_single_ema para no mezclarlas con las de un modelo propio futuro.
+DISCBM_ROOT_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/multiple/tensored/torch.float8_e4m3fn")
+DISCBM_MODELS_DIR = DISCB_MODELS_DIR
+DISCBM_RECON_DIR = os.path.join(DATA_BASE_DIR, "datasets/DISC/disc_b/multiple/vqvaed_modelo_single_ema")
