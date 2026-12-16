@@ -72,7 +72,16 @@ DATASETS = {
         recon=os.path.join(D, "DISC/disc_b/single/vqvaed_{q}"),
         ylabel="Velocidad (m/s)", xlabel="Tiempo (s)", fig_h=3.4,
         cbar="Valor normalizado", origin="lower", extent=DISCB_EXTENT,
-        rows=DISCB_FILAS_SIN_CENTRO),
+        rows=DISCB_FILAS_SIN_CENTRO, out_sub="DISCB/single"),
+
+    # DISC-B MULTIPLE (ancho 61 rellenado a 64) reconstruido con los modelos de SINGLE.
+    # Las filas 31-33 son relleno: no cuentan en el NMSE y se pintan en gris (gris).
+    "DISCBM": dict(
+        orig=os.path.join(D, "DISC/disc_b/multiple/tensored/torch.float8_e4m3fn"),
+        recon=os.path.join(D, "DISC/disc_b/multiple/vqvaed_modelo_single_{q}"),
+        ylabel="Velocidad (m/s)", xlabel="Tiempo (s)", fig_h=3.4,
+        cbar="Valor normalizado", origin="lower", extent=DISCB_EXTENT,
+        rows=DISCB_FILAS_SIN_CENTRO, gris=[31, 32, 33], out_sub="DISCB/multiple"),
 }
 
 DB_FLOOR = 1e-4   # valor mínimo antes de pasar a dB (evita log de 0 o de negativos)
@@ -88,14 +97,18 @@ def load_chw(path):
     return t
 
 
-def to_image(t, db=False):
-    """2 canales (I/Q) -> módulo |I + jQ|; 1 canal -> tal cual. Opcionalmente en dB."""
+def to_image(t, db=False, gris=None):
+    """2 canales (I/Q) -> módulo |I + jQ|; 1 canal -> tal cual. Opcionalmente en dB.
+    Las filas de 'gris' (relleno) se ponen a NaN para pintarlas en gris."""
     if t.shape[0] == 2:
         img = torch.sqrt(t[0] ** 2 + t[1] ** 2).numpy()
     else:
-        img = t[0].numpy()
+        img = t[0].numpy().copy()
     if db:
         img = 10 * np.log10(np.clip(img, DB_FLOOR, None))
+    if gris:
+        img = img.astype(np.float64)
+        img[gris, :] = np.nan
     return img
 
 
@@ -127,7 +140,8 @@ def main():
 
     orig = load_chw(os.path.join(cfg["orig"], f"{name}.pt"))
 
-    panels = [("Original", to_image(orig, db))]
+    gris = cfg.get("gris")
+    panels = [("Original", to_image(orig, db, gris))]
     for k in args.ks:
         f = os.path.join(recon_base, f"torch.float8_e4m3fn_{k}", f"{name}.pt")
         if not os.path.isfile(f):
@@ -139,18 +153,20 @@ def main():
         o, r = orig[:, :h, :w], recon[:, :h, :w]
         n = nmse_db(o, r, cfg.get("rows"))
         print(f"K={k}: NMSE de esta muestra = {n:.2f} dB")
-        panels.append((f"$K = {k}$\n{n:.1f} dB", to_image(r, db)))
+        panels.append((f"$K = {k}$\n{n:.1f} dB", to_image(r, db, gris)))
 
     # Escala fija con el rango del original: igual en todos los paneles y en los dos
     # cuantizadores. Lo que se sale del rango se pinta con el color del extremo.
-    vmin = panels[0][1].min()
-    vmax = panels[0][1].max()
+    vmin = np.nanmin(panels[0][1])
+    vmax = np.nanmax(panels[0][1])
+    cmap = plt.get_cmap("viridis").copy()
+    cmap.set_bad("lightgray")
 
     fig, axes = plt.subplots(1, len(panels),
                              figsize=(1.9 * len(panels) + 1, cfg.get("fig_h", 4.8)),
                              sharey=True, constrained_layout=True)
     for ax, (title, img) in zip(axes, panels):
-        im = ax.imshow(img, aspect="auto", cmap="viridis", interpolation="nearest",
+        im = ax.imshow(img, aspect="auto", cmap=cmap, interpolation="nearest",
                        vmin=vmin, vmax=vmax, origin=cfg.get("origin", "upper"),
                        extent=cfg.get("extent"))
         ax.set_title(title, fontsize=10)
@@ -160,7 +176,7 @@ def main():
     fig.colorbar(im, ax=axes, shrink=0.9, label=cfg.get("cbar", "Módulo"), extend="both")
 
     out = args.output or os.path.join(
-        args.quantizer.upper(), args.dataset,
+        args.quantizer.upper(), cfg.get("out_sub", args.dataset),
         f"mosaico_{args.dataset.lower()}_{args.quantizer}.pdf")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     fig.savefig(out, bbox_inches="tight")

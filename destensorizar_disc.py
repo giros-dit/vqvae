@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deshace el tensorizado de DISC-A o DISC-B y compara los espectrogramas ORIGINALES (.npy de los
+Deshace el tensorizado de DISC-A, DISC-B SINGLE o DISC-B MULTIPLE y compara los espectrogramas ORIGINALES (.npy de los
 autores) con los que salen de juntar los trozos reconstruidos por el VQ-VAE.
 
 Para cada grabación:
@@ -8,12 +8,14 @@ Para cada grabación:
   2. Pega los trozos (originales en float8 y reconstrucciones de cada K) uno detrás de otro.
      DISC-A: quita las filas de relleno 30-34 -> (T_usado, 59), el formato del .npy.
      DISC-B: deja las 64 filas, que son todas datos -> (T_usado, 64), el formato del .npy.
+     DISC-B MULTIPLE: quita las filas de relleno 31-33 -> (T_usado, 61), el formato del .npy.
   3. Carga el .npy original (float64), le quita las filas con NaN (como el tensorizador)
      y lo recorta al mismo largo.
   4. Comprueba que los trozos originales pegados son el .npy (salvo el float8, ~ -32 dB).
   5. Calcula el NMSE de la grabación entera para cada K, contra el .npy original.
      DISC-A: con las 59 velocidades reales.
      DISC-B: sin la raya de velocidad cero (filas 31-33) y, además, con las 64 filas.
+     DISC-B MULTIPLE: con las 61 velocidades reales (todas las del .npy).
   6. Dibuja la grabación completa: original y una fila por K, con las costuras entre trozos
      y en gris lo que no se comprimió (el final de menos de 64 instantes).
 
@@ -25,8 +27,10 @@ los autores, en <out_dir>/K<K>/<grabación>.npy (para la CNN).
 Uso (desde giros29):
   python destensorizar_disc.py --dataset DISCB
   python destensorizar_disc.py --dataset DISCB --resumen_test --ks 512 256 128 64 32 16 8 4 2
+  python destensorizar_disc.py --dataset DISCBM --resumen_test --quantizer ema \
+      --ks 512 256 128 64 32 16 8 4 2
   python destensorizar_disc.py --dataset DISCB --todas --guardar_npy --ks 512 256 128 64 32 16 8 4 2 \
-      --out_dir ~/disco6g-data/datasets/DISC/disc_b/vqvaed_ema_espectrogramas
+      --out_dir ~/disco6g-data/datasets/DISC/disc_b/single/vqvaed_ema_espectrogramas
 """
 
 import argparse
@@ -40,7 +44,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from config import DATA_BASE_DIR, DISCA_ROOT_DIR, DISCB_ROOT_DIR
+from config import DATA_BASE_DIR, DISCA_ROOT_DIR, DISCB_ROOT_DIR, DISCBM_ROOT_DIR
 
 N_VEL = 64
 DISC = os.path.join(DATA_BASE_DIR, "datasets/DISC")
@@ -50,6 +54,8 @@ DISC = os.path.join(DATA_BASE_DIR, "datasets/DISC")
 #   medida     -> filas (dentro de 'filas') que cuentan en el NMSE principal
 #   medida_alt -> filas (dentro de 'filas') de la segunda medida, o None
 #   dt         -> segundos entre columnas (para los ejes de la figura)
+#   recon      -> carpeta de las reconstrucciones dentro de 'base' ({q} = cuantizador)
+#   out_sub    -> subcarpeta de las figuras dentro de <QUANTIZER>/
 DATASETS = {
     "DISCA": dict(
         tensored=DISCA_ROOT_DIR, csv="split_disca.csv",
@@ -68,10 +74,23 @@ DATASETS = {
         filas=list(range(N_VEL)),
         medida=[i for i in range(N_VEL) if i not in (31, 32, 33)], medida_alt=list(range(N_VEL)),
         nombre_medida="sin la raya central (filas 31-33)", nombre_alt="con las 64 filas",
-        dt=8.9e-3,
+        dt=8.9e-3, out_sub="DISCB/single",
         actividades=["HANDS", "RUNNING", "SITTING", "STANDING", "WALKING"],
         por_defecto=["TEST1_17_US_F2", "TEST2_20_US_F2", "TEST3_20_US_F2",
                      "TEST4_25_US_F2", "TEST5_18_US_F2"]),
+    # MULTIPLE (ancho 61): reconstruido con los modelos de SINGLE. Todos los trozos son de test.
+    "DISCBM": dict(
+        tensored=DISCBM_ROOT_DIR, csv="split_discbm.csv",
+        npy=os.path.join(DISC, "disc_b/DISC_B/micro_doppler_itft"),
+        base=os.path.join(DISC, "disc_b", "multiple"),
+        recon="vqvaed_modelo_single_{q}",
+        filas=[i for i in range(N_VEL) if i not in (31, 32, 33)],
+        medida=None, medida_alt=None,
+        nombre_medida="61 velocidades reales (sin el relleno 31-33)", nombre_alt=None,
+        dt=8.9e-3, out_sub="DISCB/multiple",
+        actividades=["HANDS", "RUNNING", "SITTING", "WALKING"],
+        por_defecto=["TEST16_1_US_F2_HANDS_5", "TEST12_1_US_F1_RUNNING_1",
+                     "TEST12_1_US_F1_SITTING_3", "TEST13_1_US_F1_WALKING_1"]),
 }
 
 
@@ -225,9 +244,10 @@ def main():
     cfg = DATASETS[args.dataset]
     sin_figuras = args.resumen_test or args.todas
     if args.recon_dir is None:
-        args.recon_dir = os.path.join(cfg["base"], f"vqvaed_{args.quantizer}")
+        args.recon_dir = os.path.join(cfg["base"],
+                                      cfg.get("recon", "vqvaed_{q}").format(q=args.quantizer))
     args.out_dir = os.path.expanduser(args.out_dir) if args.out_dir else \
-        os.path.join(args.quantizer.upper(), args.dataset, "grabaciones")
+        os.path.join(args.quantizer.upper(), cfg.get("out_sub", args.dataset), "grabaciones")
     os.makedirs(args.out_dir, exist_ok=True)
 
     por_grab = leer_csv(cfg["tensored"], cfg["csv"])
